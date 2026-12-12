@@ -898,6 +898,7 @@ body {
     </div>
 
     <div class="actions-section">
+      <button class="btn btn-yellow" onclick="abrirFiados()" style="font-size:13px;">📝 Fiados pendientes</button>
       <button class="btn btn-purple" onclick="abrirVentasMes()" style="font-size:13px;">📅 Ventas del mes</button>
       <button class="btn btn-ghost" onclick="resetearVentaActual()" style="font-size:12px;">🗑 Limpiar venta actual</button>
     </div>
@@ -1193,9 +1194,22 @@ body {
           <label>Nombre del cliente</label>
           <input type="text" id="modalFiadoNombre" placeholder="Ej: Juan Pérez" autocomplete="off" style="font-size:18px;font-family:var(--sans)">
         </div>
+        <div class="modal-field">
+          <label>Paga ahora $ (opcional)</label>
+          <input type="number" id="modalFiadoPagoInicial" placeholder="0.00" min="0" step="0.01" inputmode="decimal">
+        </div>
+        <div class="modal-field">
+          <label>Medio del pago inicial</label>
+          <select id="modalFiadoMetodoInicial" style="background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:13px;color:white;font-size:15px;outline:none">
+            <option value="efectivo">Efectivo</option>
+            <option value="transferencia">Transferencia</option>
+            <option value="debito">Débito</option>
+            <option value="credito">Crédito</option>
+          </select>
+        </div>
       </div>
       <div style="background:rgba(245,158,11,.08);border:1px solid rgba(245,158,11,.3);border-radius:12px;padding:12px 14px;margin-bottom:14px;font-size:12px;color:var(--yellow)">
-        ⚠️ La deuda quedará registrada en el historial del día.
+        ℹ️ Podés registrar un pago parcial. El stock se descontará recién cuando el saldo quede totalmente cobrado.
       </div>
       <div class="modal-btns">
         <button class="btn btn-ghost" onclick="volverAMetodos()" style="flex:.5">← Volver</button>
@@ -1311,6 +1325,50 @@ body {
         <div class="mes-vacio">Cargando...</div>
       </div>
       <button class="btn btn-ghost" onclick="cerrarVentasMes()">Cerrar</button>
+    </div>
+  </div>
+
+  <div class="modal-overlay" id="modalFiadosLista">
+    <div class="modal-sheet" style="max-height:92vh;overflow-y:auto">
+      <div class="modal-handle"></div>
+      <div class="modal-title">📝 Fiados</div>
+      <div id="fiadosResumen" class="modal-subtotal-box" style="margin-bottom:12px"></div>
+      <div class="historial-lista" id="fiadosLista"></div>
+      <button class="btn btn-ghost" onclick="cerrarFiados()">Cerrar</button>
+    </div>
+  </div>
+
+  <div class="modal-overlay" id="modalPagoFiado">
+    <div class="modal-sheet">
+      <div class="modal-handle"></div>
+      <div class="modal-title">💵 Registrar pago del fiado</div>
+      <input type="hidden" id="pagoFiadoId">
+      <div class="modal-subtotal-box">
+        <div class="modal-subtotal-label" id="pagoFiadoCliente">Cliente</div>
+        <div class="modal-subtotal-valor" id="pagoFiadoSaldo">$ 0.00</div>
+      </div>
+      <div class="modal-input-group">
+        <div class="modal-field">
+          <label>Monto recibido $</label>
+          <input type="number" id="pagoFiadoMonto" min="0.01" step="0.01" inputmode="decimal">
+        </div>
+        <div class="modal-field">
+          <label>Medio de pago</label>
+          <select id="pagoFiadoMetodo" style="background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:13px;color:white;font-size:15px;outline:none">
+            <option value="efectivo">Efectivo</option>
+            <option value="transferencia">Transferencia</option>
+            <option value="debito">Débito</option>
+            <option value="credito">Crédito</option>
+          </select>
+        </div>
+      </div>
+      <div style="background:rgba(245,158,11,.08);border:1px solid rgba(245,158,11,.3);border-radius:12px;padding:12px 14px;margin-bottom:14px;font-size:12px;color:var(--yellow)">
+        Al completar el saldo, la venta quedará cobrada y se descontará su stock una sola vez.
+      </div>
+      <div class="modal-btns">
+        <button class="btn btn-ghost" onclick="cerrarPagoFiado()" style="flex:.5">Cancelar</button>
+        <button class="btn btn-green" onclick="confirmarPagoFiado()">✅ Registrar pago</button>
+      </div>
     </div>
   </div>
 
@@ -1483,21 +1541,74 @@ let inventario    = JSON.parse(localStorage.getItem('inventario_pro'))  || [];
 let precioEnvioActual = Math.max(0, parseFloat(sessionStorage.getItem('precio_envio_actual')) || 0);
 let totalDiaVisible = false, netoVisible = false;
 
+function normalizarFiado(txn, esLegacy = false) {
+  if (!txn || txn.metodoPago !== 'fiado') return false;
+  let cambio = false;
+  if (txn.totalVenta === undefined) { txn.totalVenta = +txn.total || 0; cambio = true; }
+  if (txn.montoPagado === undefined) { txn.montoPagado = 0; cambio = true; }
+  if (txn.pagoInicial === undefined) { txn.pagoInicial = txn.montoPagado || 0; cambio = true; }
+  if (txn.saldoPendiente === undefined) { txn.saldoPendiente = Math.max(0, txn.totalVenta - txn.montoPagado); cambio = true; }
+  if (!txn.estadoFiado) { txn.estadoFiado = txn.saldoPendiente <= 0 ? 'cobrado' : (txn.montoPagado > 0 ? 'parcial' : 'pendiente'); cambio = true; }
+  if (!Array.isArray(txn.pagos)) { txn.pagos = []; cambio = true; }
+  // Antes de esta mejora los fiados descontaban stock al registrarse. Esta marca evita descontarlo dos veces.
+  if (txn.stockImpactado === undefined) { txn.stockImpactado = !!esLegacy; cambio = true; }
+  return cambio;
+}
+function migrarFiadosAnteriores() {
+  let cambioActual = false;
+  transacciones.forEach(t => { if (normalizarFiado(t, true)) cambioActual = true; });
+  const historial = JSON.parse(localStorage.getItem('txn_historial_pro')) || [];
+  let cambioHistorial = false;
+  historial.forEach(t => { if (normalizarFiado(t, true)) cambioHistorial = true; });
+  if (cambioActual) localStorage.setItem('txn_pro', JSON.stringify(transacciones));
+  if (cambioHistorial) localStorage.setItem('txn_historial_pro', JSON.stringify(historial));
+}
+function importeCobrado(txn) {
+  if (!txn) return 0;
+  if (txn.metodoPago === 'fiado') return +(txn.pagoInicial || 0);
+  if (txn.metodoPago === 'multiple' && txn.pagoParcial) return Math.max(0, (+txn.total || 0) - (+txn.pendiente || 0));
+  return +(txn.total || 0);
+}
+function itemsContabilizables(txn) {
+  if (txn?.metodoPago === 'fiado' && txn.estadoFiado !== 'cobrado') return [];
+  return txn?.items || [];
+}
+migrarFiadosAnteriores();
+
 let deferredPrompt;
+function mostrarBannerInstalacion() {
+  const banner = document.getElementById('installBanner');
+  if (!banner) return;
+  const enStandalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  if (!enStandalone) banner.classList.remove('hidden');
+}
 window.addEventListener('beforeinstallprompt', (e) => {
   e.preventDefault(); deferredPrompt = e;
-  document.getElementById('installBanner').classList.remove('hidden');
+  mostrarBannerInstalacion();
 });
 document.getElementById('installBtn').addEventListener('click', async () => {
-  if (!deferredPrompt) return;
+  const banner = document.getElementById('installBanner');
+  if (!deferredPrompt) {
+    banner.classList.add('hidden');
+    mostrarToast('📱 En tu navegador usa ⋮ → Agregar a pantalla de inicio', 'warn');
+    return;
+  }
   deferredPrompt.prompt();
   const { outcome } = await deferredPrompt.userChoice;
-  if (outcome === 'accepted') document.getElementById('installBanner').classList.add('hidden');
+  if (outcome === 'accepted') banner.classList.add('hidden');
   deferredPrompt = null;
 });
 window.addEventListener('appinstalled', () => {
   document.getElementById('installBanner').classList.add('hidden');
   mostrarToast('✅ App instalada correctamente');
+});
+window.addEventListener('DOMContentLoaded', () => {
+  setTimeout(() => {
+    const banner = document.getElementById('installBanner');
+    if (banner && !window.matchMedia('(display-mode: standalone)').matches) {
+      mostrarBannerInstalacion();
+    }
+  }, 1200);
 });
 
 function convertirCantidad(v) {
@@ -1540,7 +1651,7 @@ function toggleTotalDia() {
   actualizarTotalDia();
 }
 function actualizarTotalDia() {
-  const total = transacciones.reduce((s,t) => s+t.total, 0);
+  const total = transacciones.reduce((s,t) => s+importeCobrado(t), 0);
   const el = document.getElementById('totalDiaValor');
   el.textContent = totalDiaVisible ? formatPeso(total) : '$ ****';
   el.style.color = totalDiaVisible ? 'var(--green)' : 'var(--muted)';
@@ -1580,8 +1691,8 @@ function actualizarPrecioEnvio() {
   actualizarSubtotal();
 }
 function actualizarStats() {
-  const totalDia = transacciones.reduce((s,t) => s+t.total, 0);
-  const totalUnid = transacciones.reduce((s,t) => s+(t.items||[]).reduce((a,i) => a+i.cantidad,0), 0);
+  const totalDia = transacciones.reduce((s,t) => s+importeCobrado(t), 0);
+  const totalUnid = transacciones.reduce((s,t) => s+itemsContabilizables(t).reduce((a,i) => a+i.cantidad,0), 0);
   const gastos = gastosLista.reduce((s,g) => s+g.monto, 0);
   const enviosDia = transacciones.filter(t => (+t.envio || 0) > 0);
   const totalEnviosDia = enviosDia.reduce((s,t) => s+(+t.envio || 0), 0);
@@ -1712,6 +1823,8 @@ function seleccionarMetodo(metodo) {
   } else if (metodo === 'fiado') {
     document.getElementById('modalFiadoSubtotal').textContent = formatPeso(subtotal);
     document.getElementById('modalFiadoNombre').value = '';
+    document.getElementById('modalFiadoPagoInicial').value = '';
+    document.getElementById('modalFiadoMetodoInicial').value = 'efectivo';
     document.getElementById('modalFiado').classList.add('visible');
     setTimeout(() => document.getElementById('modalFiadoNombre').focus(), 300);
   } else {
@@ -1783,6 +1896,8 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('modalCobroMultiple').addEventListener('click', e => { if(e.target===document.getElementById('modalCobroMultiple')) cerrarModalCobro(); });
   document.getElementById('modalEfectivo').addEventListener('click', e => { if(e.target===document.getElementById('modalEfectivo')) cerrarModalCobro(); });
   document.getElementById('modalFiado').addEventListener('click', e => { if(e.target===document.getElementById('modalFiado')) cerrarModalCobro(); });
+  document.getElementById('modalFiadosLista').addEventListener('click', e => { if(e.target===document.getElementById('modalFiadosLista')) cerrarFiados(); });
+  document.getElementById('modalPagoFiado').addEventListener('click', e => { if(e.target===document.getElementById('modalPagoFiado')) cerrarPagoFiado(); });
   document.getElementById('modalFotoFactura').addEventListener('click', e => { if(e.target===document.getElementById('modalFotoFactura')) cerrarModalFotoFactura(); });
   document.getElementById('modalNotaCredito').addEventListener('click', e => { if(e.target===document.getElementById('modalNotaCredito')) cerrarNotaCredito(); });
   document.getElementById('modalNotaDebito').addEventListener('click', e => { if(e.target===document.getElementById('modalNotaDebito')) cerrarNotaDebito(); });
@@ -1850,9 +1965,13 @@ function confirmarFiado() {
   const nombre = document.getElementById('modalFiadoNombre').value.trim();
   if (!nombre) { mostrarToast('⚠️ Ingresá el nombre del cliente','warn'); return; }
   const subtotal = totalVentaActual();
-  registrarCobro(subtotal, null, null, 'fiado', nombre);
+  const pagoInicial = parseFloat(document.getElementById('modalFiadoPagoInicial').value) || 0;
+  if (pagoInicial < 0 || pagoInicial > subtotal) { mostrarToast('⚠️ El pago inicial no puede superar el total','warn'); return; }
+  const metodoInicial = document.getElementById('modalFiadoMetodoInicial').value;
+  registrarCobro(subtotal, null, null, 'fiado', nombre, { pagoInicial, metodoInicial });
   cerrarModalCobro();
-  mostrarToast(`📝 Fiado registrado para ${nombre} — ${formatPeso(subtotal)}`,'warn');
+  const saldo = +(subtotal - pagoInicial).toFixed(2);
+  mostrarToast(saldo > 0 ? `📝 Fiado para ${nombre} · Saldo ${formatPeso(saldo)}` : `✅ Venta cobrada ${formatPeso(subtotal)}`, saldo > 0 ? 'warn' : '');
 }
 function abrirNotaCredito() {
   document.getElementById('notaCreditoDesc').value = '';
@@ -1910,15 +2029,20 @@ function confirmarNotaDebito() {
   mostrarToast(`📋 Nota de débito — ${formatPeso(monto)}`,'warn');
 }
 
-function registrarCobro(subtotal, pagaCon, vuelto, metodo, clienteFiado, extra = {}) {
-  // Descontar stock recién al confirmar el cobro
-  itemsActuales.forEach(item => {
+function descontarStockVenta(txn) {
+  if (txn.stockImpactado) return;
+  (txn.items || []).forEach(item => {
     const pIdx = inventario.findIndex(p => p.nombre.toLowerCase() === item.producto.toLowerCase());
-    if (pIdx !== -1) inventario[pIdx].stock = Math.max(0, inventario[pIdx].stock - item.cantidad);
+    if (pIdx !== -1) inventario[pIdx].stock = +(inventario[pIdx].stock - item.cantidad).toFixed(3);
   });
+  txn.stockImpactado = true;
   verificarAlertas();
-  const pendiente = Number.isFinite(extra.pendiente) ? +extra.pendiente.toFixed(2) : 0;
-  const pagos = Array.isArray(extra.pagos) ? extra.pagos.map(p => ({ metodo: p.metodo, monto: +p.monto.toFixed(2) })) : [];
+}
+function registrarCobro(subtotal, pagaCon, vuelto, metodo, clienteFiado, opciones = {}) {
+  const pagoInicial = metodo === 'fiado' ? +(opciones.pagoInicial || 0).toFixed(2) : subtotal;
+  const saldoPendiente = +(subtotal - pagoInicial).toFixed(2);
+  const pendiente = Number.isFinite(opciones.pendiente) ? +opciones.pendiente.toFixed(2) : 0;
+  const pagos = Array.isArray(opciones.pagos) ? opciones.pagos.map(p => ({ metodo: p.metodo, monto: +p.monto.toFixed(2) })) : [];
   const envio = +precioEnvioActual.toFixed(2);
   const txn = {
     id: Date.now(),
@@ -1928,6 +2052,18 @@ function registrarCobro(subtotal, pagaCon, vuelto, metodo, clienteFiado, extra =
     pendiente, pagos, pagoParcial: pendiente > 0,
     clienteFiado: clienteFiado || null, items: [...itemsActuales]
   };
+  if (metodo === 'fiado') {
+    Object.assign(txn, {
+      totalVenta: subtotal,
+      montoPagado: pagoInicial,
+      pagoInicial,
+      saldoPendiente,
+      estadoFiado: saldoPendiente <= 0 ? 'cobrado' : (pagoInicial > 0 ? 'parcial' : 'pendiente'),
+      stockImpactado: false,
+      pagos: pagoInicial > 0 ? [{ id: genId(), monto: pagoInicial, metodo: opciones.metodoInicial || 'efectivo', fecha: txn.fecha, hora: txn.hora, inicial: true }] : []
+    });
+  }
+  if (metodo !== 'fiado' || saldoPendiente <= 0) descontarStockVenta(txn);
   transacciones.push(txn);
   itemsActuales = []; precioEnvioActual = 0;
   sessionStorage.removeItem('items_actuales');
@@ -1937,9 +2073,99 @@ function registrarCobro(subtotal, pagaCon, vuelto, metodo, clienteFiado, extra =
   setTimeout(() => document.getElementById('headerEl').classList.remove('cobro-flash'), 600);
 }
 
+function obtenerFiados() {
+  const historial = JSON.parse(localStorage.getItem('txn_historial_pro')) || [];
+  return [
+    ...transacciones.filter(t => t.metodoPago === 'fiado').map(txn => ({ txn, origen: 'actual' })),
+    ...historial.filter(t => t.metodoPago === 'fiado').map(txn => ({ txn, origen: 'historial' }))
+  ];
+}
+function abrirFiados() {
+  renderFiados();
+  document.getElementById('modalFiadosLista').classList.add('visible');
+}
+function cerrarFiados() { document.getElementById('modalFiadosLista').classList.remove('visible'); }
+function renderFiados() {
+  const lista = document.getElementById('fiadosLista');
+  const pendientes = obtenerFiados()
+    .filter(x => (x.txn.saldoPendiente || 0) > 0)
+    .sort((a,b) => Number(b.txn.id) - Number(a.txn.id));
+  const deudaTotal = pendientes.reduce((s,x) => s + (+x.txn.saldoPendiente || 0), 0);
+  document.getElementById('fiadosResumen').innerHTML = `<div><div class="modal-subtotal-label">Saldo pendiente total</div><div class="modal-subtotal-valor">${formatPeso(deudaTotal)}</div></div><div style="font-size:12px;color:var(--muted)">${pendientes.length} fiado${pendientes.length!==1?'s':''}</div>`;
+  if (!pendientes.length) {
+    lista.innerHTML = '<div class="historial-vacio">✅ No hay fiados pendientes</div>';
+    return;
+  }
+  lista.innerHTML = pendientes.map(({txn}) => {
+    const estado = txn.montoPagado > 0 ? 'Pago parcial' : 'Pendiente';
+    return `<div class="historial-item" style="border-color:rgba(245,158,11,.35)">
+      <div class="historial-item-header"><span class="historial-txn-num">👤 ${esc(txn.clienteFiado || 'Sin nombre')}</span><span class="historial-txn-hora">${esc(txn.fecha || '')}</span></div>
+      <div style="display:flex;justify-content:space-between;gap:10px;margin-bottom:5px"><span style="color:var(--muted);font-size:12px">${estado} · Total ${formatPeso(txn.totalVenta || txn.total)}</span><b style="color:var(--yellow)">Debe ${formatPeso(txn.saldoPendiente)}</b></div>
+      <div class="historial-txn-productos">${(txn.items||[]).map(i => `${esc(i.producto)} ×${Number(i.cantidad)}`).join(', ')}</div>
+      <button class="btn btn-yellow" style="margin-top:10px;padding:9px" onclick="abrirPagoFiado('${esc(txn.id)}')">💵 Registrar pago</button>
+    </div>`;
+  }).join('');
+}
+function buscarFiado(id) {
+  const actual = transacciones.find(t => String(t.id) === String(id) && t.metodoPago === 'fiado');
+  if (actual) return { txn: actual, origen: 'actual', historial: null };
+  const historial = JSON.parse(localStorage.getItem('txn_historial_pro')) || [];
+  const txn = historial.find(t => String(t.id) === String(id) && t.metodoPago === 'fiado');
+  return txn ? { txn, origen: 'historial', historial } : null;
+}
+function abrirPagoFiado(id) {
+  const encontrado = buscarFiado(id);
+  if (!encontrado || encontrado.txn.saldoPendiente <= 0) { mostrarToast('Este fiado ya está cobrado','warn'); renderFiados(); return; }
+  const { txn } = encontrado;
+  document.getElementById('pagoFiadoId').value = txn.id;
+  document.getElementById('pagoFiadoCliente').textContent = `${txn.clienteFiado} · Saldo pendiente`;
+  document.getElementById('pagoFiadoSaldo').textContent = formatPeso(txn.saldoPendiente);
+  document.getElementById('pagoFiadoMonto').value = (+txn.saldoPendiente).toFixed(2);
+  document.getElementById('pagoFiadoMetodo').value = 'efectivo';
+  document.getElementById('modalPagoFiado').classList.add('visible');
+  setTimeout(() => document.getElementById('pagoFiadoMonto').select(), 200);
+}
+function cerrarPagoFiado() { document.getElementById('modalPagoFiado').classList.remove('visible'); }
+function confirmarPagoFiado() {
+  const encontrado = buscarFiado(document.getElementById('pagoFiadoId').value);
+  if (!encontrado) { mostrarToast('No se encontró el fiado','error'); return; }
+  const { txn, origen, historial } = encontrado;
+  const monto = +parseFloat(document.getElementById('pagoFiadoMonto').value).toFixed(2);
+  const saldoAnterior = +txn.saldoPendiente || 0;
+  if (!Number.isFinite(monto) || monto <= 0) { mostrarToast('Ingresá un monto válido','warn'); return; }
+  if (monto > saldoAnterior) { mostrarToast(`El pago no puede superar el saldo de ${formatPeso(saldoAnterior)}`,'warn'); return; }
+  const saldoNuevo = +(saldoAnterior - monto).toFixed(2);
+  if (saldoNuevo <= 0 && !txn.stockImpactado) {
+    const faltantes = (txn.items||[]).filter(item => {
+      const p = inventario.find(x => x.nombre.toLowerCase() === item.producto.toLowerCase());
+      return p && p.stock < item.cantidad;
+    });
+    if (faltantes.length && !confirm(`Hay stock insuficiente para ${faltantes.map(i=>i.producto).join(', ')}.\n\n¿Registrar el cobro igualmente? El stock podrá quedar negativo.`)) return;
+  }
+  const ahora = new Date();
+  const fecha = ahora.toLocaleDateString('es-AR');
+  const hora = ahora.toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+  const metodo = document.getElementById('pagoFiadoMetodo').value;
+  txn.montoPagado = +((+txn.montoPagado || 0) + monto).toFixed(2);
+  txn.saldoPendiente = saldoNuevo;
+  txn.estadoFiado = saldoNuevo <= 0 ? 'cobrado' : 'parcial';
+  txn.pagos = Array.isArray(txn.pagos) ? txn.pagos : [];
+  txn.pagos.push({ id: genId(), monto, metodo, fecha, hora });
+  if (saldoNuevo <= 0) descontarStockVenta(txn);
+  if (origen === 'historial') localStorage.setItem('txn_historial_pro', JSON.stringify(historial));
+  transacciones.push({
+    id: Date.now(), tipo: 'pago_fiado', fiadoId: txn.id, clienteFiado: txn.clienteFiado,
+    descripcion: `Pago de fiado de ${txn.clienteFiado}`, fecha, hora, total: monto,
+    metodoPago: metodo, items: [], pagaCon: null, vuelto: null
+  });
+  guardarEstado(); actualizar(); renderInventario(); renderKPIs(); renderBarChart(); renderFiados();
+  cerrarPagoFiado();
+  mostrarToast(saldoNuevo <= 0 ? `✅ Fiado cobrado · Stock actualizado` : `✅ Pago registrado · Resta ${formatPeso(saldoNuevo)}`);
+}
+
 function abrirHistorial() {
   const lista = document.getElementById('historialLista');
-  const total = transacciones.reduce((s,t) => s+t.total, 0);
+  const total = transacciones.reduce((s,t) => s+importeCobrado(t), 0);
   document.getElementById('historialTotalDia').textContent = formatPeso(total);
   lista.innerHTML = '';
   if (!transacciones.length) { lista.innerHTML = '<div class="historial-vacio">No hay cobros registrados hoy</div>'; }
@@ -1947,7 +2173,12 @@ function abrirHistorial() {
     [...transacciones].reverse().forEach((txn, i) => {
       const n = transacciones.length - i;
       const div = document.createElement('div'); div.className = 'historial-item';
-      if (txn.tipo === 'nota_credito' || txn.tipo === 'nota_debito') {
+      if (txn.tipo === 'pago_fiado') {
+        div.style.borderColor = 'rgba(16,185,129,.35)';
+        div.innerHTML = `<div class="historial-item-header"><span class="historial-txn-num" style="color:var(--green)">💵 PAGO DE FIADO</span><span class="historial-txn-hora">${txn.hora}</span></div>
+          <div class="historial-txn-total">${formatPeso(txn.total)}</div>
+          <div style="font-size:12px;color:var(--yellow)">👤 ${esc(txn.clienteFiado || '')}</div>`;
+      } else if (txn.tipo === 'nota_credito' || txn.tipo === 'nota_debito') {
         const esCredito = txn.tipo === 'nota_credito';
         div.style.borderColor = esCredito ? 'rgba(16,185,129,.35)' : 'rgba(239,68,68,.35)';
         div.innerHTML = `
@@ -1978,7 +2209,7 @@ function abrirHistorial() {
             <span class="historial-txn-hora">${txn.hora}</span>
           </div>
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
-            <div class="historial-txn-total">${formatPeso(txn.total)}</div>
+            <div class="historial-txn-total">${formatPeso(txn.metodoPago==='fiado' ? (txn.totalVenta||txn.total) : txn.total)}</div>
             <span style="font-size:11px;font-weight:700;padding:3px 8px;border-radius:8px;background:${
               txn.metodoPago==='efectivo'?'rgba(249,115,22,.15)':txn.metodoPago==='transferencia'?'rgba(241,245,249,.12)':
               txn.metodoPago==='debito'?'rgba(241,245,249,.1)':txn.metodoPago==='credito'?'rgba(168,85,247,.15)':
@@ -1992,6 +2223,7 @@ function abrirHistorial() {
           ${txn.clienteFiado ? `<div style="font-size:12px;color:var(--yellow);margin-bottom:3px">👤 Cliente: <b>${esc(txn.clienteFiado)}</b></div>` : ''}
           ${txn.pagoParcial ? `<div style="font-size:11px;color:var(--yellow);margin-bottom:3px">⏳ Pago parcial: faltan ${formatPeso(txn.pendiente || 0)}</div>` : ''}
           ${(+txn.envio || 0) > 0 ? `<div style="font-size:12px;color:var(--green);margin-bottom:3px">🚚 Envío: <b>${formatPeso(txn.envio)}</b></div>` : ''}
+          ${txn.metodoPago==='fiado' ? `<div style="font-size:12px;margin:5px 0;color:${txn.estadoFiado==='cobrado'?'var(--green)':'var(--yellow)'}"><b>${txn.estadoFiado==='cobrado'?'✅ Cobrado':`Saldo pendiente: ${formatPeso(txn.saldoPendiente||0)}`}</b>${txn.montoPagado>0?` · Pagado ${formatPeso(txn.montoPagado)}`:''}</div>${txn.estadoFiado!=='cobrado'?`<button class="btn btn-yellow" style="padding:8px;margin:6px 0" onclick="cerrarHistorial();abrirFiados();abrirPagoFiado('${esc(txn.id)}')">💵 Registrar pago</button>`:''}` : ''}
           <div class="historial-txn-productos">${str}</div>
           ${txn.vuelto!==null&&txn.vuelto!==undefined?`<div style="font-size:11px;color:var(--muted);margin-top:3px">Vuelto: ${formatPeso(txn.vuelto)}</div>`:''}`;
       }
@@ -2044,7 +2276,7 @@ function renderVentasMes() {
     const [da,ma,ya] = a.split('/').map(Number), [db,mb,yb] = b.split('/').map(Number);
     return new Date(ya,ma-1,da) - new Date(yb,mb-1,db);
   });
-  const totalMes = delMes.reduce((s,t) => s+t.total, 0);
+  const totalMes = delMes.reduce((s,t) => s+importeCobrado(t), 0);
   const totalCobros = delMes.length, totalDias = diasOrdenados.length;
   const promedio = totalDias > 0 ? totalMes / totalDias : 0;
   document.getElementById('mesTotalValor').textContent = formatPeso(totalMes);
@@ -2055,7 +2287,7 @@ function renderVentasMes() {
   document.getElementById('mesEnviosCantidad').textContent = `${enviosMes.length} envío${enviosMes.length!==1?'s':''}`;
   document.getElementById('mesEnviosTotal').textContent = formatPeso(totalEnviosMes);
   const productosVendidos = new Map();
-  delMes.forEach(txn => (txn.items || []).forEach(item => {
+  delMes.forEach(txn => itemsContabilizables(txn).forEach(item => {
     const nombre = String(item.producto || '').trim();
     const cantidad = Number(item.cantidad) || 0;
     if (!nombre || cantidad <= 0) return;
@@ -2076,20 +2308,20 @@ function renderVentasMes() {
   const metodoIcons = { efectivo:'💵', transferencia:'📲', debito:'💳', credito:'🏦', fiado:'📝' };
   diasOrdenados.reverse().forEach(dia => {
     const cobros = porDia[dia];
-    const totalDia = cobros.reduce((s,t) => s+t.total, 0);
-    const unidades = cobros.reduce((s,t) => s+(t.items||[]).reduce((a,i) => a+i.cantidad,0), 0);
+    const totalDia = cobros.reduce((s,t) => s+importeCobrado(t), 0);
+    const unidades = cobros.reduce((s,t) => s+itemsContabilizables(t).reduce((a,i) => a+i.cantidad,0), 0);
     const enviosDia = cobros.filter(txn => (+txn.envio || 0) > 0);
     const totalEnviosDia = enviosDia.reduce((s,txn) => s+(+txn.envio || 0), 0);
     const item = document.createElement('div'); item.className = 'mes-dia-item';
     const cobroRows = cobros.map(txn => {
-      const esNota = txn.tipo==='nota_credito'||txn.tipo==='nota_debito';
-      const productos = esNota ? esc(txn.descripcion||'') : (txn.items||[]).slice(0,2).map(i=>esc(i.producto)).join(', ')+((txn.items||[]).length>2?` +${txn.items.length-2} más`:'');
+      const esAjuste = txn.tipo==='nota_credito'||txn.tipo==='nota_debito'||txn.tipo==='pago_fiado';
+      const productos = esAjuste ? esc(txn.descripcion||'') : (txn.items||[]).slice(0,2).map(i=>esc(i.producto)).join(', ')+((txn.items||[]).length>2?` +${txn.items.length-2} más`:'');
       const envio = (+txn.envio || 0) > 0 ? ` · 🚚 ${formatPeso(txn.envio)}` : '';
       return `<div class="mes-cobro-row">
         <span class="mes-cobro-hora">${txn.hora||''}</span>
         <span style="flex:1;margin:0 8px;font-size:11px;color:var(--muted)">${productos}${envio}</span>
         <span class="mes-cobro-metodo">${metodoIcons[txn.metodoPago]||'💰'} ${txn.metodoPago||'cobro'}</span>
-        <span class="mes-cobro-monto" style="margin-left:8px">${formatPeso(txn.total)}</span>
+        <span class="mes-cobro-monto" style="margin-left:8px">${formatPeso(importeCobrado(txn))}</span>
       </div>`;
     }).join('');
     item.innerHTML = `
@@ -2107,7 +2339,7 @@ function renderVentasMes() {
 
 function cierreDeCaja() {
   if (!transacciones.length) { mostrarToast('ℹ️ No hay ventas para cerrar hoy','warn'); return; }
-  const ahora = new Date(), totalDia = transacciones.reduce((s,t) => s+t.total, 0);
+  const ahora = new Date(), totalDia = transacciones.reduce((s,t) => s+importeCobrado(t), 0);
   const gastos = gastosLista.reduce((s,g) => s+g.monto, 0), neto = +(totalDia-gastos).toFixed(2);
   const enviosDia = transacciones.filter(t => (+t.envio || 0) > 0);
   const totalEnviosDia = enviosDia.reduce((s,t) => s+(+t.envio || 0), 0);
@@ -2128,7 +2360,8 @@ function cierreDeCaja() {
       L.push(`Cobro #${i+1}  [${txn.hora}]  ${txn.metodoPago?txn.metodoPago.toUpperCase():'COBRO'}${txn.clienteFiado?' — Cliente: '+txn.clienteFiado:''}`);
       (txn.items||[]).forEach(it => L.push(`  · ${it.producto}  ${it.cantidad} × $${it.precio} = $${it.total}`));
       if ((+txn.envio || 0) > 0) L.push(`  · ENVÍO: ${formatPeso(txn.envio)}`);
-      L.push(`  TOTAL: ${formatPeso(txn.total)}`);
+      L.push(`  TOTAL VENTA: ${formatPeso(txn.total)}`);
+      if (txn.metodoPago==='fiado') L.push(`  COBRADO HOY: ${formatPeso(txn.pagoInicial||0)}  SALDO: ${formatPeso(txn.saldoPendiente||0)}`);
       if (txn.pagaCon!==null&&txn.pagaCon!==undefined) L.push(`  Pagó con: ${formatPeso(txn.pagaCon)}  Vuelto: ${formatPeso(txn.vuelto)}`);
     }
     L.push('');
@@ -2290,13 +2523,13 @@ function exportarInventarioExcel() {
 }
 function exportarVentasPDF() {
   if (!transacciones.length) { mostrarToast('Sin ventas para exportar','warn'); return; }
-  const ahora = new Date(), total = transacciones.reduce((s,t) => s+t.total, 0), gastos = gastosLista.reduce((s,g) => s+g.monto, 0);
+  const ahora = new Date(), total = transacciones.reduce((s,t) => s+importeCobrado(t), 0), gastos = gastosLista.reduce((s,g) => s+g.monto, 0);
   const envios = transacciones.filter(t => (+t.envio || 0) > 0), totalEnvios = envios.reduce((s,t) => s+(+t.envio || 0), 0);
   let L = ['========================================','     REPORTE DE VENTAS — VentasPRO','========================================',
     `Generado: ${ahora.toLocaleString('es-AR')}`,`Total cobrado: ${formatPeso(total)}`,`Gastos: ${formatPeso(gastos)}`,
     `Neto: ${formatPeso(total-gastos)}`,`Transacciones: ${transacciones.length}`,`Envíos: ${envios.length} · ${formatPeso(totalEnvios)}`,''];
   transacciones.forEach((txn,i) => {
-    L.push(`#${i+1} [${txn.hora}]  ${formatPeso(txn.total)}`);
+    L.push(`#${i+1} [${txn.hora}]  ${formatPeso(importeCobrado(txn))}`);
     (txn.items||[]).forEach(it => L.push(`   ${it.producto} × ${it.cantidad} = $${it.total}`));
     if ((+txn.envio || 0) > 0) L.push(`   ENVÍO = ${formatPeso(txn.envio)}`);
   });
@@ -2612,8 +2845,8 @@ function confirmarProductosFactura() {
   cerrarModalFotoFactura();
 }
 
-const SW_ALLOWED_HOSTS = ['github.io','vercel.app','localhost','127.0.0.1'];
-const swHostValido = SW_ALLOWED_HOSTS.some(h => location.hostname.endsWith(h));
+const SW_ALLOWED_HOSTS = ['github.io','vercel.app','netlify.app','localhost','127.0.0.1'];
+const swHostValido = SW_ALLOWED_HOSTS.some(h => location.hostname.endsWith(h) || location.hostname === h);
 if ('serviceWorker' in navigator && swHostValido) {
   navigator.serviceWorker.register('./sw.js').then(reg => {
     if (reg.active) reg.active.postMessage({ type: 'VERIFICAR_AHORA' });
