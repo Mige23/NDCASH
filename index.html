@@ -1554,10 +1554,19 @@ function normalizarFiado(txn, esLegacy = false) {
   if (txn.stockImpactado === undefined) { txn.stockImpactado = !!esLegacy; cambio = true; }
   return cambio;
 }
+function leerHistorialSeguro() {
+  try {
+    const historial = JSON.parse(localStorage.getItem('txn_historial_pro')) || [];
+    return Array.isArray(historial) ? historial : [];
+  } catch (error) {
+    console.warn('[VentasPRO] No se pudo leer el historial guardado:', error);
+    return [];
+  }
+}
 function migrarFiadosAnteriores() {
   let cambioActual = false;
   transacciones.forEach(t => { if (normalizarFiado(t, true)) cambioActual = true; });
-  const historial = JSON.parse(localStorage.getItem('txn_historial_pro')) || [];
+  const historial = leerHistorialSeguro();
   let cambioHistorial = false;
   historial.forEach(t => { if (normalizarFiado(t, true)) cambioHistorial = true; });
   if (cambioActual) localStorage.setItem('txn_pro', JSON.stringify(transacciones));
@@ -2074,15 +2083,27 @@ function registrarCobro(subtotal, pagaCon, vuelto, metodo, clienteFiado, opcione
 }
 
 function obtenerFiados() {
-  const historial = JSON.parse(localStorage.getItem('txn_historial_pro')) || [];
+  const historial = leerHistorialSeguro();
+  let cambioHistorial = false;
+  historial.forEach(t => { if (normalizarFiado(t, true)) cambioHistorial = true; });
+  if (cambioHistorial) localStorage.setItem('txn_historial_pro', JSON.stringify(historial));
+  transacciones.forEach(t => normalizarFiado(t, true));
   return [
     ...transacciones.filter(t => t.metodoPago === 'fiado').map(txn => ({ txn, origen: 'actual' })),
     ...historial.filter(t => t.metodoPago === 'fiado').map(txn => ({ txn, origen: 'historial' }))
   ];
 }
 function abrirFiados() {
-  renderFiados();
-  document.getElementById('modalFiadosLista').classList.add('visible');
+  const modal = document.getElementById('modalFiadosLista');
+  modal.classList.add('visible');
+  try {
+    renderFiados();
+  } catch (error) {
+    console.error('[VentasPRO] Error mostrando fiados:', error);
+    document.getElementById('fiadosResumen').innerHTML = '';
+    document.getElementById('fiadosLista').innerHTML = '<div class="historial-vacio">⚠️ No se pudieron leer los fiados guardados. Cerrá y volvé a intentar.</div>';
+    mostrarToast('No se pudieron cargar los fiados','error');
+  }
 }
 function cerrarFiados() { document.getElementById('modalFiadosLista').classList.remove('visible'); }
 function renderFiados() {
@@ -2109,7 +2130,7 @@ function renderFiados() {
 function buscarFiado(id) {
   const actual = transacciones.find(t => String(t.id) === String(id) && t.metodoPago === 'fiado');
   if (actual) return { txn: actual, origen: 'actual', historial: null };
-  const historial = JSON.parse(localStorage.getItem('txn_historial_pro')) || [];
+  const historial = leerHistorialSeguro();
   const txn = historial.find(t => String(t.id) === String(id) && t.metodoPago === 'fiado');
   return txn ? { txn, origen: 'historial', historial } : null;
 }
